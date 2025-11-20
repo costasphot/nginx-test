@@ -1,0 +1,19 @@
+# prometheus.yml
+
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: "haproxy"
+    metrics_path: /metrics  # Exposed manually via 'http-request use-service prometheus-exporter if { path /metrics }',
+                            #   which is the same where Prometheus would default to ('/metrics') -> makes it quite redundant
+    static_configs:
+      - targets:
+        - "haproxy:8404"
+
+  - job_name: "nginx"
+    # Here the 'metrics_path' is completely redundant, because the '/metrics' endpoint already
+    #   exists on 'nginx-exporter:9113/metrics'
+    static_configs:
+      - targets:
+        - "nginx-exporter:9113"

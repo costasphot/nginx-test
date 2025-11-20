@@ -1,0 +1,72 @@
+# docker-compose.yml
+
+# Removed the 'version' because it seems to be deprecated
+# version: "3.8"
+
+services:
+  # NGINX service (The actual web-server; each NGINX container serves the 'index.html', and
+  #   HAProxy sends incoming requests to these NGINX containers so they share load - server-only)
+  nginx:
+    image: nginx-test  # Image from my Dockerfile
+    # NGINX has NO ports; no outward connection to anybody
+    # I removed the 'deploy' section because it only applies to Docker Swarm; Docker Compose doesn't use it
+    #   because the scaling works with 'docker compose up -d --scale nginx=10' (without needing Swarm)
+    # deploy:
+      # replicas: 1  # Can scale with 'docker compose up -d --scale nginx=10'
+    networks:
+      - lbnet  # Service attaches to the load balancer network
+
+  # HAProxy service (The load balancer container - server+client)
+  haproxy:
+    image: haproxy:3.2.8  # Latest lts as of 2025.11.18
+    ports:
+      - "8404:8404"  # Exposes port 8404 inside the container, and port 8404 on the host (http://localhost:8404)
+      - "8080:80"  # Exposes port 80 inside the container, and port 8080 on the host (http://localhost:8080)
+    volumes:
+      - ./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg  # Maps my file 'haproxy.cfg' into the container
+    networks:
+      - lbnet  # Now the HAProxy can reach our NGINX containers
+
+  # ApacheBench service (The load-testing container, which sends traffic to HAProxy - client-only)
+  apachebench:
+    image: jordi/ab
+    # AB has NO ports, because it's a client; and thus it only initiates outgoing TCP connections
+    #   (e.g., HTTP requests using 'ab -n 20000 -c 200 http://haproxy/')
+    networks:
+      - lbnet  # Must be in the same network to reach the HAProxy service
+    entrypoint: ["sh", "-c"]  # Makes it open a shell when we run it, so we can e.g., type 'ab -n 20000 -c 200 http://haproxy/'
+
+  # Prometheus service (Scrapes metrics from 'http://haproxy:8404/metrics' and 'http://nginx-exporter:9113/metrics' - server+client)
+  prometheus:
+    image: prom/prometheus:v3.7.3  # Latest stable version as of 2025.11.18
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml  # Maps my file 'prometheus.yml' into the container
+    ports:
+      - "9090:9090"  # Exposes port 9090 inside the container, and port 9090 on the host (http://localhost:9090)
+    networks:
+      - lbnet  # Must also be in the same network so it can scrape the metrics from HAProxy and NGINX
+  
+  # Grafana service (Queries Prometheus for dashboards off of the scraped metrics - server-only)
+  grafana:
+    image: grafana/grafana:12.2  # Latest stable version as of 2025.11.18
+    ports:
+      - "3000:3000"  # Exposes port 3000 inside the container, and port 3000 on the host (http://localhost:3000)
+    networks:
+      - lbnet  # It needs to be able to reach the Prometheus service
+
+  # NGINX Prometheus Exporter service (A Prometheus exporter that pulls metrics from NGINX - server+client)
+  nginx-exporter:
+    image: nginx/nginx-prometheus-exporter
+    command:
+      - "--nginx.scrape-uri=http://nginx:80/stub_status"  # Tells the exporter where to find the NGINX metrics.
+      # The 'stub_status' endpoint is served by the NGINX container port 80 and exposes internal NGINX statistics
+      #   (active connections, accepted connections, handled requests, etc.).
+      # <!> The port 80 is NGINX's default built-in port; the 8080:80 HAProxy port mapping is ONLY for the HOST, not internal traffic.
+    ports:
+      - "9113:9113"
+    networks:
+      - lbnet  # Must also share a network with NGINX
+
+networks:
+  lbnet:  # The load balancer network
+    driver: bridge  # Creates a local VPC using Docker's default bridge networking
